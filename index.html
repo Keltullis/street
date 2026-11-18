@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Pixel Tekken Fighter</title>
   <link rel="stylesheet" href="style.css">
+  <!-- Подключаем Socket.IO для сетевой игры -->
+  <script src="/socket.io/socket.io.js"></script>
   <style>
     .arena-bg {
       position: absolute;
@@ -253,7 +255,10 @@
     (function() {
       const TICK_MS = 1000 / 30; // 30 тиков = 1 секунда
 
-      // === МАСШТАБ СТРОГО ПО ИМЕНИ GIF-ФАЙЛА (чтобы удары в воздухе не делали героя огромным!) ===
+      // --- СЕТЕВОЕ ПОДКЛЮЧЕНИЕ ---
+      const socket = io(); // Подключаемся к серверу
+
+      // === МАСШТАБ СТРОГО ПО ИМЕНИ GIF-ФАЙЛА ===
       const GIF_SCALE = {
         fighter1: {
           idle:           100,
@@ -267,7 +272,7 @@
           under_kick:     74,
           under_punch_up: 105,
           upper_punch:    115,
-          jump:           125, // Спокойный размер прыжка без увеличения на пол-экрана
+          jump:           125,
           ult:            205,
           damage_simple:  100,
           taken_damage:   100,
@@ -294,11 +299,8 @@
         }
       };
 
-      // === НАПРАВЛЕНИЕ ГИФОК FIGHTER 2 (Чун Ли) ПО УМОЛЧАНИЮ ===
-      // +1 = в исходном GIF персонаж смотрит ВПРАВО
-      // -1 = в исходном GIF персонаж смотрит ВЛЕВО
       const FIGHTER2_NATIVE_FACING = {
-        idle:          1, // Исправлено: idle.gif смотрит вправо (+1), теперь поворачивается синхронно с героем!
+        idle:          1,
         jump:          1,
         jump2:         1,
         punch:         1,
@@ -306,7 +308,7 @@
         kick:          1,
         jump_kick:     1,
         ult:           1,
-        walk_left:    -1, // Ходьба Чун Ли по умолчанию смотрит влево (-1)
+        walk_left:    -1,
         block:        -1,
         under_punch:  -1,
         upper_kick:   -1,
@@ -353,20 +355,16 @@
         super:          { total: DEFAULT_ULT_TICKS, range: 460, damage: 35, knockbackX: 44, knockbackY: 18, meterGain: 0, cooldown: 20, forceKnockdown: true },
       };
 
-      // === МУЗЫКА (img/fighter1/background.mp3) ===
+      // === МУЗЫКА ===
       const bgMusic = document.getElementById('bg-music');
       const btnMusic = document.getElementById('btn-music');
       let musicMuted = false;
 
-      if (bgMusic) {
-        bgMusic.volume = 0.45;
-      }
+      if (bgMusic) bgMusic.volume = 0.45;
 
       function ensureMusicPlaying() {
         if (!bgMusic || musicMuted) return;
-        if (bgMusic.paused) {
-          bgMusic.play().catch(() => {});
-        }
+        if (bgMusic.paused) bgMusic.play().catch(() => {});
       }
 
       window.toggleMusic = function() {
@@ -383,30 +381,16 @@
 
       document.addEventListener('click', ensureMusicPlaying, { once: false });
 
-      // === ЧТЕНИЕ ТОЧНОЙ ДЛИТЕЛЬНОСТИ GIF И ОТКЛЮЧЕНИЕ ПОВТОРНОГО ЦИКЛА У УДАРОВ ===
-      const gifTicks = {
-        fighter1: {},
-        fighter2: {},
-      };
+      // === ЧТЕНИЕ ДЛИТЕЛЬНОСТИ GIF ===
+      const gifTicks = { fighter1: {}, fighter2: {} };
       const gifBufferCache = new Map();
-
-      // Зацикленные анимации (стойка и бег) должны крутиться бесконечно,
-      // а все одиночные удары/прыжки/ульта должны проигрываться ровно 1 раз и замирать на последнем кадре без мелькания 1-го кадра!
       const LOOPING_GIF_NAMES = new Set(['idle', 'walk_right', 'walk_left']);
 
       function disableGifLoopInBuffer(arrayBuffer) {
         const bytes = new Uint8Array(arrayBuffer.slice(0));
-        // Ищем расширение NETSCAPE2.0 (0x21 0xFF 0x0B 'NETSCAPE2.0') и нейтрализуем метку, чтобы GIF проигрался 1 раз и остановился на последнем кадре
         for (let i = 0; i < bytes.length - 19; i++) {
-          if (
-            bytes[i] === 0x21 &&
-            bytes[i + 1] === 0xFF &&
-            bytes[i + 2] === 0x0B &&
-            bytes[i + 3] === 0x4E && // 'N'
-            bytes[i + 4] === 0x45 && // 'E'
-            bytes[i + 5] === 0x54    // 'T'
-          ) {
-            bytes[i + 3] = 0x58; // Заменяем 'N' на 'X', отключая бесконечный цикл
+          if (bytes[i] === 0x21 && bytes[i + 1] === 0xFF && bytes[i + 2] === 0x0B && bytes[i + 3] === 0x4E && bytes[i + 4] === 0x45 && bytes[i + 5] === 0x54) {
+            bytes[i + 3] = 0x58;
           }
         }
         return bytes.buffer;
@@ -418,10 +402,8 @@
           const res = await fetch(path);
           if (!res.ok) return;
           const rawBuffer = await res.arrayBuffer();
-
           const buf = new Uint8Array(rawBuffer);
-          let totalCs = 0;
-          let frameCount = 0;
+          let totalCs = 0, frameCount = 0;
           for (let i = 0; i < buf.length - 6; i++) {
             if (buf[i] === 0x21 && buf[i + 1] === 0xF9 && buf[i + 2] === 0x04) {
               const delayCs = buf[i + 4] | (buf[i + 5] << 8);
@@ -429,33 +411,16 @@
               frameCount++;
             }
           }
-
           if (frameCount > 0 && totalCs > 0) {
-            const durationMs = totalCs * 10;
-            const exactTicks = Math.max(10, Math.round(durationMs / TICK_MS));
-            gifTicks[folder][name] = exactTicks;
+            gifTicks[folder][name] = Math.max(10, Math.round((totalCs * 10) / TICK_MS));
           }
-
-          const finalBuffer = LOOPING_GIF_NAMES.has(name)
-            ? rawBuffer
-            : disableGifLoopInBuffer(rawBuffer);
-
+          const finalBuffer = LOOPING_GIF_NAMES.has(name) ? rawBuffer : disableGifLoopInBuffer(rawBuffer);
           gifBufferCache.set(path, finalBuffer);
         } catch (_) {}
       }
 
-      const F1_GIFS = [
-        'block', 'damage_simple', 'idle', 'jump', 'kick',
-        'punch', 'punch2', 'punch3', 'taken_damage', 'ult',
-        'under_kick', 'under_punch_up', 'under_punch',
-        'upper_punch', 'walk_right', 'winner'
-      ];
-      const F2_GIFS = [
-        'block', 'damage_taken', 'damage_ult', 'idle',
-        'jump_combo', 'jump_kick', 'jump', 'jump2',
-        'kick_combo', 'kick', 'punch_combo', 'punch',
-        'ult', 'under_punch', 'upper_kick', 'walk_left', 'winner'
-      ];
+      const F1_GIFS = ['block', 'damage_simple', 'idle', 'jump', 'kick', 'punch', 'punch2', 'punch3', 'taken_damage', 'ult', 'under_kick', 'under_punch_up', 'under_punch', 'upper_punch', 'walk_right', 'winner'];
+      const F2_GIFS = ['block', 'damage_taken', 'damage_ult', 'idle', 'jump_combo', 'jump_kick', 'jump', 'jump2', 'kick_combo', 'kick', 'punch_combo', 'punch', 'ult', 'under_punch', 'upper_kick', 'walk_left', 'winner'];
 
       F1_GIFS.forEach(name => preloadAndInspectGif('fighter1', name));
       F2_GIFS.forEach(name => preloadAndInspectGif('fighter2', name));
@@ -492,8 +457,6 @@
         nameP2:     document.getElementById('name-p2'),
       };
 
-      const tabChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('pixel_tekken_rooms') : null;
-
       let myId = 'P_' + Math.random().toString(36).substring(2, 8);
       let myName = 'Kenny';
       let selectedChar = 'fighter1';
@@ -506,14 +469,7 @@
       let kickChainCount  = 0;
       let lastKickTime    = 0;
 
-      const KEY_MAP = {
-        KeyW:  'w',
-        KeyA:  'a',
-        KeyS:  's',
-        KeyD:  'd',
-        KeyL:  'l',
-        Space: 'jump'
-      };
+      const KEY_MAP = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyL: 'l', Space: 'jump' };
 
       function showScreen(name) {
         Object.values(screens).forEach(s => s && s.classList.remove('active'));
@@ -524,9 +480,7 @@
         if (!els.announce) return;
         els.announce.textContent = text;
         els.announce.classList.add('show');
-        if (duration > 0) {
-          setTimeout(() => els.announce.classList.remove('show'), duration);
-        }
+        if (duration > 0) setTimeout(() => els.announce.classList.remove('show'), duration);
       }
 
       function triggerImpactEffects() {
@@ -562,7 +516,7 @@
         els.menuError.textContent = '';
         myName = (els.inputNick.value || '').trim() || 'Игрок 1';
         ensureMusicPlaying();
-        createLocalRoom(myName, selectedChar);
+        socket.emit('createRoom', { name: myName, char: selectedChar });
       };
 
       window.actionJoinRoom = function() {
@@ -574,34 +528,70 @@
           return;
         }
         ensureMusicPlaying();
-        joinLocalRoom(code, myName, selectedChar);
+        socket.emit('joinRoom', { roomId: code, name: myName, char: selectedChar });
       };
 
       window.actionBackToMenu = function() {
+        if (localRoom && localRoom.isOnline) {
+          window.location.reload();
+          return;
+        }
         stopLocalRoom();
         gameActive = false;
         showScreen('menu');
       };
 
-      // --- Ввод с клавиатуры ---
+      // --- ОБРАБОТЧИКИ СЕТИ ---
+      socket.on('roomCreated', ({ roomId }) => {
+        els.roomCode.textContent = roomId;
+        els.myNick.textContent = `Ты: ${myName}`;
+        showScreen('wait');
+      });
+
+      socket.on('errorMsg', (msg) => {
+        els.menuError.textContent = msg;
+      });
+
+      socket.on('gameStart', (data) => {
+        myId = socket.id;
+        localRoom = { isOnline: true, id: data.roomId, players: {} };
+        startMatchUI(data.players, false);
+        gameActive = true;
+      });
+
+      socket.on('state', (state) => {
+        if (gameActive && localRoom && localRoom.isOnline) {
+          applyArenaState(state);
+        }
+      });
+
+      socket.on('gameOver', (payload) => {
+        finishMatchUI(payload);
+      });
+
+      socket.on('opponentLeft', () => {
+        gameActive = false;
+        showScreen('menu');
+        els.menuError.textContent = 'Соперник покинул игру';
+      });
+
+      // --- ВВОД С КЛАВИАТУРЫ ---
       document.addEventListener('keydown', (e) => {
         if (!gameActive || !localRoom) return;
         ensureMusicPlaying();
         const code = e.code;
 
-        if (code === 'Escape') {
-          window.actionBackToMenu();
-          return;
-        }
-
+        if (code === 'Escape') { window.actionBackToMenu(); return; }
+        
         if (code === 'KeyR') {
+          if (localRoom.isOnline) return;
           const me = localRoom.players && localRoom.players[myId];
           if (me) me.meter = 100;
           return;
         }
 
-        // Клавиша V: победная стойка winner.gif
         if (code === 'KeyV') {
+          if (localRoom.isOnline) return;
           const me = localRoom.players && localRoom.players[myId];
           if (me && me.onGround && !isAttackState(me.state)) {
             const folder = me.char || 'fighter1';
@@ -612,109 +602,62 @@
           return;
         }
 
-        // Клавиша J: S+W+J (under_punch_up), S+J (under_punch), W+J (upper_punch), либо серия J -> J -> J
         if (code === 'KeyJ') {
           if (heldCodes.has(code)) return;
-          heldCodes.add(code);
-          e.preventDefault();
-
-          const hasS = heldCodes.has('KeyS');
-          const hasW = heldCodes.has('KeyW');
-
-          if (hasS && hasW) {
-            punchChainCount = 0;
-            handleLocalAction(myId, 'under_punch_up');
-            return;
-          }
-          if (hasS) {
-            punchChainCount = 0;
-            handleLocalAction(myId, 'under_punch');
-            return;
-          }
-          if (hasW) {
-            punchChainCount = 0;
-            handleLocalAction(myId, 'upper_punch');
-            return;
-          }
-
-          const now = performance.now();
-          if (now - lastPunchTime <= CHAIN_WINDOW_MS) {
-            punchChainCount++;
+          heldCodes.add(code); e.preventDefault();
+          
+          if (!localRoom.isOnline) {
+            const hasS = heldCodes.has('KeyS'), hasW = heldCodes.has('KeyW');
+            if (hasS && hasW) { punchChainCount = 0; handleLocalAction(myId, 'under_punch_up'); return; }
+            if (hasS) { punchChainCount = 0; handleLocalAction(myId, 'under_punch'); return; }
+            if (hasW) { punchChainCount = 0; handleLocalAction(myId, 'upper_punch'); return; }
+            const now = performance.now();
+            if (now - lastPunchTime <= CHAIN_WINDOW_MS) punchChainCount++; else punchChainCount = 1;
+            lastPunchTime = now;
+            if (punchChainCount === 1) handleLocalAction(myId, 'punch');
+            else if (punchChainCount === 2) handleLocalAction(myId, 'punch2');
+            else { punchChainCount = 0; handleLocalAction(myId, 'punch3'); }
           } else {
-            punchChainCount = 1;
-          }
-          lastPunchTime = now;
-
-          if (punchChainCount === 1) {
             handleLocalAction(myId, 'punch');
-          } else if (punchChainCount === 2) {
-            handleLocalAction(myId, 'punch2');
-          } else {
-            punchChainCount = 0;
-            handleLocalAction(myId, 'punch3');
           }
           return;
         }
 
-        // Клавиша K: S+K (under_kick), W+K (upper_kick), в воздухе Space+K / Space+K+K+K, на земле K / K+K+K
         if (code === 'KeyK') {
           if (heldCodes.has(code)) return;
-          heldCodes.add(code);
-          e.preventDefault();
-
-          if (heldCodes.has('KeyS')) {
-            kickChainCount = 0;
-            handleLocalAction(myId, 'under_kick');
-            return;
-          }
-          if (heldCodes.has('KeyW')) {
-            kickChainCount = 0;
-            handleLocalAction(myId, 'upper_kick');
-            return;
-          }
-
-          const now = performance.now();
-          if (now - lastKickTime <= CHAIN_WINDOW_MS) {
-            kickChainCount++;
-          } else {
-            kickChainCount = 1;
-          }
-          lastKickTime = now;
-
-          const me = localRoom.players && localRoom.players[myId];
-          const inAir = (me && !me.onGround) || heldCodes.has('Space');
-
-          if (inAir) {
-            if (kickChainCount >= 3) {
-              kickChainCount = 0;
-              handleLocalAction(myId, 'jump_combo');
+          heldCodes.add(code); e.preventDefault();
+          
+          if (!localRoom.isOnline) {
+            if (heldCodes.has('KeyS')) { kickChainCount = 0; handleLocalAction(myId, 'under_kick'); return; }
+            if (heldCodes.has('KeyW')) { kickChainCount = 0; handleLocalAction(myId, 'upper_kick'); return; }
+            const now = performance.now();
+            if (now - lastKickTime <= CHAIN_WINDOW_MS) kickChainCount++; else kickChainCount = 1;
+            lastKickTime = now;
+            const me = localRoom.players && localRoom.players[myId];
+            const inAir = (me && !me.onGround) || heldCodes.has('Space');
+            if (inAir) {
+              if (kickChainCount >= 3) { kickChainCount = 0; handleLocalAction(myId, 'jump_combo'); }
+              else handleLocalAction(myId, 'jump_kick');
             } else {
-              handleLocalAction(myId, 'jump_kick');
+              if (kickChainCount >= 3) { kickChainCount = 0; handleLocalAction(myId, 'kick_combo'); }
+              else handleLocalAction(myId, 'kick');
             }
           } else {
-            if (kickChainCount >= 3) {
-              kickChainCount = 0;
-              handleLocalAction(myId, 'kick_combo');
-            } else {
-              handleLocalAction(myId, 'kick');
-            }
+            handleLocalAction(myId, 'kick');
           }
           return;
         }
 
-        // Ультимейт U
         if (code === 'KeyU') {
           if (heldCodes.has(code)) return;
-          heldCodes.add(code);
-          e.preventDefault();
+          heldCodes.add(code); e.preventDefault();
           handleLocalAction(myId, 'super');
           return;
         }
 
         if (KEY_MAP[code]) {
           if (heldCodes.has(code)) return;
-          heldCodes.add(code);
-          e.preventDefault();
+          heldCodes.add(code); e.preventDefault();
           handleLocalKey(myId, KEY_MAP[code], true);
         }
       });
@@ -723,42 +666,24 @@
         const code = e.code;
         if (!heldCodes.has(code)) return;
         heldCodes.delete(code);
-        if (KEY_MAP[code] && gameActive) {
-          handleLocalKey(myId, KEY_MAP[code], false);
-        }
+        if (KEY_MAP[code] && gameActive) handleLocalKey(myId, KEY_MAP[code], false);
       });
 
-      // --- Игровой движок ---
+      // --- ЛОКАЛЬНЫЙ ДВИЖОК ---
       function createFighterObj(id, name, side, charFolder, startMeter = 50) {
         return {
           id, name, side,
           char: charFolder || (side === 'left' ? 'fighter1' : 'fighter2'),
-          x: side === 'left' ? 320 : 880,
-          y: 0, vx: 0, vy: 0,
-          facing: side === 'left' ? 1 : -1,
-          hp: 100,
-          meter: startMeter,
-          state: 'idle',
-          jumpAnimType: 'jump',
-          stateTimer: 0,
-          animSeq: 1,
-          attackHit: false,
-          cooldown: 0,
-          hitstun: 0,
-          knockdownTimer: 0,
-          invulnTimer: 0,
-          comboHitsTaken: 0,
-          comboResetTimer: 0,
-          blocking: false,
-          onGround: true,
-          keys: new Set(),
+          x: side === 'left' ? 320 : 880, y: 0, vx: 0, vy: 0,
+          facing: side === 'left' ? 1 : -1, hp: 100, meter: startMeter,
+          state: 'idle', jumpAnimType: 'jump', stateTimer: 0, animSeq: 1,
+          attackHit: false, cooldown: 0, hitstun: 0, knockdownTimer: 0, invulnTimer: 0,
+          comboHitsTaken: 0, comboResetTimer: 0, blocking: false, onGround: true, keys: new Set(),
         };
       }
 
       function stopLocalRoom() {
-        if (localRoom && localRoom.tickInterval) {
-          clearInterval(localRoom.tickInterval);
-        }
+        if (localRoom && localRoom.tickInterval) clearInterval(localRoom.tickInterval);
         localRoom = null;
       }
 
@@ -769,23 +694,10 @@
         fighter.x = WORLD_W / 2;
 
         localRoom = {
-          id: 'PRACTICE',
-          isHost: true,
-          isSolo: false,
-          isPractice: true,
-          timer: 99,
-          superFreezeCasterId: null,
-          started: true,
-          players: {
-            [myId]: fighter,
-          },
-          tickInterval: null,
+          id: 'PRACTICE', isHost: true, isSolo: false, isPractice: true, timer: 99,
+          superFreezeCasterId: null, started: true, players: { [myId]: fighter }, tickInterval: null,
         };
-
-        startMatchUI({
-          [myId]: { name: playerName, side: mySide, char: playerChar },
-        }, true);
-
+        startMatchUI({ [myId]: { name: playerName, side: mySide, char: playerChar } }, true);
         localRoom.tickInterval = setInterval(() => localTick(localRoom), TICK_MS);
       }
 
@@ -794,128 +706,28 @@
         const botId = 'BOT_AI';
         const botChar = playerChar === 'fighter1' ? 'fighter2' : 'fighter1';
         const botName = botChar === 'fighter2' ? 'Чун Ли (Бот)' : 'Рю (Бот)';
-
         const mySide  = playerChar === 'fighter2' ? 'right' : 'left';
         const botSide = mySide === 'left' ? 'right' : 'left';
 
         localRoom = {
-          id: 'SOLO',
-          isHost: true,
-          isSolo: true,
-          isPractice: false,
-          botId,
-          timer: 99,
-          superFreezeCasterId: null,
-          started: true,
+          id: 'SOLO', isHost: true, isSolo: true, isPractice: false, botId, timer: 99,
+          superFreezeCasterId: null, started: true,
           players: {
             [myId]:  createFighterObj(myId, playerName, mySide, playerChar, 50),
             [botId]: createFighterObj(botId, botName, botSide, botChar, 50),
           },
           tickInterval: null,
         };
-
         startMatchUI({
           [myId]:  { name: playerName, side: mySide, char: playerChar },
           [botId]: { name: botName, side: botSide, char: botChar },
         }, false);
-
         localRoom.tickInterval = setInterval(() => localTick(localRoom), TICK_MS);
-      }
-
-      function createLocalRoom(hostName, hostChar) {
-        stopLocalRoom();
-        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-        let code = '';
-        for (let i = 0; i < 6; i++) code += chars[Math.floor(Math.random() * chars.length)];
-
-        localRoom = {
-          id: code,
-          isHost: true,
-          isSolo: false,
-          isPractice: false,
-          timer: 99,
-          superFreezeCasterId: null,
-          started: false,
-          hostName,
-          hostChar,
-          players: {},
-          tickInterval: null,
-        };
-
-        els.roomCode.textContent = code;
-        els.myNick.textContent = `Ты: ${hostName}`;
-        showScreen('wait');
-      }
-
-      function joinLocalRoom(code, guestName, guestChar) {
-        if (!tabChannel) {
-          els.menuError.textContent = 'Нажми «Играть против Бота» или «Тренировка»!';
-          return;
-        }
-        tabChannel.postMessage({
-          type: 'JOIN_REQ',
-          roomId: code,
-          guestId: myId,
-          guestName,
-          guestChar,
-        });
-
-        setTimeout(() => {
-          if (!gameActive) {
-            els.menuError.textContent = 'Комната с таким кодом не найдена. Создай её в соседней вкладке!';
-          }
-        }, 500);
-      }
-
-      if (tabChannel) {
-        tabChannel.onmessage = (ev) => {
-          const msg = ev.data;
-          if (!msg) return;
-
-          if (msg.type === 'JOIN_REQ' && localRoom && localRoom.isHost && !localRoom.started && localRoom.id === msg.roomId) {
-            const guestId = msg.guestId;
-            const hostSide  = localRoom.hostChar === 'fighter2' ? 'right' : 'left';
-            const guestSide = hostSide === 'left' ? 'right' : 'left';
-
-            localRoom.players[myId]    = createFighterObj(myId, localRoom.hostName, hostSide, localRoom.hostChar, 50);
-            localRoom.players[guestId] = createFighterObj(guestId, msg.guestName, guestSide, msg.guestChar, 50);
-            localRoom.started = true;
-
-            const playersMeta = {
-              [myId]:    { name: localRoom.hostName, side: hostSide,  char: localRoom.hostChar },
-              [guestId]: { name: msg.guestName,      side: guestSide, char: msg.guestChar },
-            };
-
-            tabChannel.postMessage({ type: 'GAME_START', roomId: localRoom.id, players: playersMeta });
-            startMatchUI(playersMeta, false);
-            localRoom.tickInterval = setInterval(() => localTick(localRoom), TICK_MS);
-          }
-
-          if (msg.type === 'GAME_START' && !localRoom) {
-            localRoom = { id: msg.roomId, isHost: false, started: true };
-            startMatchUI(msg.players, false);
-          }
-
-          if (msg.type === 'STATE' && localRoom && !localRoom.isHost && localRoom.id === msg.roomId) {
-            if (gameActive) applyArenaState(msg.state);
-          }
-
-          if (msg.type === 'GAME_OVER' && localRoom && !localRoom.isHost && localRoom.id === msg.roomId) {
-            finishMatchUI(msg.payload);
-          }
-
-          if (msg.type === 'INPUT' && localRoom && localRoom.isHost && localRoom.id === msg.roomId) {
-            if (msg.kind === 'key') handleLocalKey(msg.playerId, msg.key, msg.isDown);
-            if (msg.kind === 'action') handleLocalAction(msg.playerId, msg.action);
-          }
-        };
       }
 
       function startMatchUI(playersMeta, isPractice) {
         gameActive = true;
-        heldCodes.clear();
-        punchChainCount = 0;
-        kickChainCount  = 0;
+        heldCodes.clear(); punchChainCount = 0; kickChainCount = 0;
 
         const ids = Object.keys(playersMeta);
         const me = playersMeta[myId] || playersMeta[ids[0]];
@@ -923,228 +735,151 @@
         if (isPractice) {
           if (me.side === 'left') {
             els.nameP1.textContent = `${me.name} (Тренировка)`;
-            els.fighterP1.style.display = 'flex';
-            els.fighterP2.style.display = 'none';
-            els.hudLeft.style.visibility  = 'visible';
-            els.hudRight.style.visibility = 'hidden';
+            els.fighterP1.style.display = 'flex'; els.fighterP2.style.display = 'none';
+            els.hudLeft.style.visibility  = 'visible'; els.hudRight.style.visibility = 'hidden';
           } else {
             els.nameP2.textContent = `${me.name} (Тренировка)`;
-            els.fighterP1.style.display = 'none';
-            els.fighterP2.style.display = 'flex';
-            els.hudLeft.style.visibility  = 'hidden';
-            els.hudRight.style.visibility = 'visible';
+            els.fighterP1.style.display = 'none'; els.fighterP2.style.display = 'flex';
+            els.hudLeft.style.visibility  = 'hidden'; els.hudRight.style.visibility = 'visible';
           }
           els.roundTimer.textContent = '∞';
-          showScreen('game');
-          showBanner('PRACTICE!', 1000);
-          return;
+          showScreen('game'); showBanner('PRACTICE!', 1000); return;
         }
 
-        els.fighterP1.style.display = 'flex';
-        els.fighterP2.style.display = 'flex';
-        els.hudLeft.style.visibility  = 'visible';
-        els.hudRight.style.visibility = 'visible';
+        els.fighterP1.style.display = 'flex'; els.fighterP2.style.display = 'flex';
+        els.hudLeft.style.visibility  = 'visible'; els.hudRight.style.visibility = 'visible';
 
         const otherId = ids.find(id => id !== myId) || ids[1];
         const other = playersMeta[otherId] || playersMeta[ids[1]];
 
         if (me.side === 'left') {
-          els.nameP1.textContent = `${me.name} (Ты)`;
-          els.nameP2.textContent = other.name;
+          els.nameP1.textContent = `${me.name} (Ты)`; els.nameP2.textContent = other.name;
         } else {
-          els.nameP1.textContent = other.name;
-          els.nameP2.textContent = `${me.name} (Ты)`;
+          els.nameP1.textContent = other.name; els.nameP2.textContent = `${me.name} (Ты)`;
         }
-
-        showScreen('game');
-        showBanner('FIGHT!', 1200);
+        showScreen('game'); showBanner('FIGHT!', 1200);
       }
 
       function handleLocalKey(playerId, key, isDown) {
         if (!localRoom) return;
-        if (!localRoom.isHost && tabChannel) {
-          tabChannel.postMessage({ type: 'INPUT', roomId: localRoom.id, playerId, kind: 'key', key, isDown });
+        
+        if (localRoom.isOnline) {
+          // Отправка на сервер. На сервере S = блок.
+          let serverKey = key;
+          if (key === 'jump') serverKey = 'w';
+          if (key === 'l') serverKey = 's';
+          socket.emit(isDown ? 'keyDown' : 'keyUp', { key: serverKey });
           return;
         }
+
         const p = localRoom.players && localRoom.players[playerId];
         if (!p) return;
         if (isDown) {
           p.keys.add(key);
-          // Поддержка последовательного нажатия S + J + W -> under_punch_up
-          if (p.state === 'under_punch' && key === 'w') {
-            triggerAttack(localRoom, p, 'under_punch_up');
-          }
+          if (p.state === 'under_punch' && key === 'w') triggerAttack(localRoom, p, 'under_punch_up');
         } else {
           p.keys.delete(key);
         }
       }
 
-      function isAttackState(state) {
-        return (
-          state === 'punch' ||
-          state === 'punch2' ||
-          state === 'punch3' ||
-          state === 'punch_combo' ||
-          state === 'kick' ||
-          state === 'kick_combo' ||
-          state === 'jump_kick' ||
-          state === 'jump_combo' ||
-          state === 'under_punch' ||
-          state === 'under_punch_up' ||
-          state === 'under_kick' ||
-          state === 'upper_punch' ||
-          state === 'upper_kick' ||
-          state === 'super'
-        );
-      }
-
       function handleLocalAction(playerId, action) {
         if (!localRoom) return;
-        if (!localRoom.isHost && tabChannel) {
-          tabChannel.postMessage({ type: 'INPUT', roomId: localRoom.id, playerId, kind: 'action', action });
+        
+        if (localRoom.isOnline) {
+          // Маппинг клиентских атак в серверные
+          let serverAction = 'attack1';
+          if (action === 'super') serverAction = 'super';
+          else if (['kick', 'kick_combo', 'jump_combo', 'upper_kick'].includes(action)) serverAction = 'attack2';
+          
+          socket.emit('action', { action: serverAction });
           return;
         }
-        if (localRoom.superFreezeCasterId) return;
 
+        if (localRoom.superFreezeCasterId) return;
         const p = localRoom.players && localRoom.players[playerId];
         if (!p || p.hitstun > 0 || p.knockdownTimer > 0 || p.hp <= 0 || p.state === 'dead') return;
 
         if (action === 'punch' || action === 'punch2' || action === 'punch3') {
-          if (p.keys.has('s') && p.keys.has('w')) {
-            action = 'under_punch_up';
-          } else if (p.keys.has('w') && p.state === 'under_punch') {
-            action = 'under_punch_up';
-          } else if (p.keys.has('w')) {
-            action = 'upper_punch';
-          } else if (p.keys.has('s')) {
-            action = 'under_punch';
-          }
+          if (p.keys.has('s') && p.keys.has('w')) action = 'under_punch_up';
+          else if (p.keys.has('w') && p.state === 'under_punch') action = 'under_punch_up';
+          else if (p.keys.has('w')) action = 'upper_punch';
+          else if (p.keys.has('s')) action = 'under_punch';
         } else if (action === 'kick') {
           if (p.keys.has('w')) action = 'upper_kick';
           else if (p.keys.has('s')) action = 'under_kick';
         }
 
-        // Разрешаем переход в следующий удар серии только после того, как текущий удар отыграл хотя бы половину кадров
         const minElapsedForCancel = 6;
         const currentAtk = ATTACKS[p.state];
         const currentElapsed = currentAtk ? (p.stateMaxTimer || currentAtk.total) - p.stateTimer : 99;
 
-        const isChainUpgrade =
-          currentElapsed >= minElapsedForCancel && (
-            (action === 'punch2'         && p.state === 'punch') ||
-            (action === 'punch3'         && (p.state === 'punch2' || p.state === 'punch')) ||
-            (action === 'punch_combo'    && (p.state === 'punch' || p.state === 'punch2')) ||
-            (action === 'under_punch_up' && p.state === 'under_punch') ||
-            (action === 'kick_combo'     && p.state === 'kick') ||
-            (action === 'jump_combo'     && (p.state === 'jump_kick' || p.state === 'kick'))
-          );
+        const isChainUpgrade = currentElapsed >= minElapsedForCancel && (
+          (action === 'punch2'         && p.state === 'punch') ||
+          (action === 'punch3'         && (p.state === 'punch2' || p.state === 'punch')) ||
+          (action === 'punch_combo'    && (p.state === 'punch' || p.state === 'punch2')) ||
+          (action === 'under_punch_up' && p.state === 'under_punch') ||
+          (action === 'kick_combo'     && p.state === 'kick') ||
+          (action === 'jump_combo'     && (p.state === 'jump_kick' || p.state === 'kick'))
+        );
 
         if (!isChainUpgrade) {
           if (isAttackState(p.state) || p.cooldown > 0) return;
         }
-
         if (action === 'super' && p.meter < 100) return;
         triggerAttack(localRoom, p, action);
       }
 
+      function isAttackState(state) {
+        return ['punch', 'punch2', 'punch3', 'punch_combo', 'kick', 'kick_combo', 'jump_kick', 'jump_combo', 'under_punch', 'under_punch_up', 'under_kick', 'upper_punch', 'upper_kick', 'super'].includes(state);
+      }
+
       function triggerAttack(room, p, action) {
-        const atk = ATTACKS[action];
-        if (!atk) return;
-
-        p.blocking = false;
-        p.state = action;
-
+        const atk = ATTACKS[action]; if (!atk) return;
+        p.blocking = false; p.state = action;
         const folder = p.char || 'fighter1';
         const gifName = getStateGif(action, folder, p.jumpAnimType);
-
-        // Берём точную длительность самой GIF-анимации, чтобы она никогда не обрывалась на полпути!
         let durationTicks = (gifTicks[folder] && gifTicks[folder][gifName]) || atk.total;
-        if (action === 'super') {
-          durationTicks = (gifTicks[folder] && gifTicks[folder].ult) || DEFAULT_ULT_TICKS;
-        }
-
-        p.stateTimer = durationTicks;
-        p.stateMaxTimer = durationTicks;
-        p.attackHit = false;
-        p.cooldown = Math.max(atk.cooldown, durationTicks);
-        p.animSeq++;
-
-        if (action === 'upper_punch' || action === 'upper_kick') {
-          p.vy = 10.5;
-          p.onGround = false;
-          p.y = Math.max(0.5, p.y);
-        } else if (action === 'jump_combo') {
-          p.vy = Math.max(p.vy, 9.5);
-          p.onGround = false;
-          p.y = Math.max(2, p.y);
-        }
-
-        if (action === 'super') {
-          p.meter = room.isPractice ? 100 : 0;
-          room.superFreezeCasterId = p.id;
-        }
+        if (action === 'super') durationTicks = (gifTicks[folder] && gifTicks[folder].ult) || DEFAULT_ULT_TICKS;
+        p.stateTimer = durationTicks; p.stateMaxTimer = durationTicks;
+        p.attackHit = false; p.cooldown = Math.max(atk.cooldown, durationTicks); p.animSeq++;
+        if (action === 'upper_punch' || action === 'upper_kick') { p.vy = 10.5; p.onGround = false; p.y = Math.max(0.5, p.y); } 
+        else if (action === 'jump_combo') { p.vy = Math.max(p.vy, 9.5); p.onGround = false; p.y = Math.max(2, p.y); }
+        if (action === 'super') { p.meter = room.isPractice ? 100 : 0; room.superFreezeCasterId = p.id; }
       }
 
       function applyDamageAndReaction(attacker, defender, atk, isSuper) {
         if (defender.knockdownTimer > 0 || defender.invulnTimer > 0) return;
-
         const blocked = !isSuper && defender.blocking;
         const dmg = blocked ? Math.ceil(atk.damage * 0.15) : atk.damage;
         defender.hp = Math.max(0, defender.hp - dmg);
-
         attacker.meter = Math.min(100, attacker.meter + atk.meterGain);
         defender.meter = Math.min(100, defender.meter + Math.ceil(atk.meterGain * 0.5));
-
-        if (blocked) {
-          defender.vx = attacker.facing * 5;
-          return;
-        }
-
-        defender.comboHitsTaken++;
-        defender.comboResetTimer = COMBO_WINDOW_TICKS;
-
+        if (blocked) { defender.vx = attacker.facing * 5; return; }
+        
+        defender.comboHitsTaken++; defender.comboResetTimer = COMBO_WINDOW_TICKS;
         const folder = defender.char || 'fighter1';
         const kdGifName = folder === 'fighter2' ? 'damage_ult' : 'taken_damage';
         const simpleGifName = folder === 'fighter2' ? 'damage_taken' : 'damage_simple';
-
         const kdDuration = (gifTicks[folder] && gifTicks[folder][kdGifName]) || KNOCKDOWN_TICKS;
         const simpleDuration = (gifTicks[folder] && gifTicks[folder][simpleGifName]) || SIMPLE_HIT_TICKS;
-
         const shouldKnockdown = isSuper || atk.forceKnockdown || defender.comboHitsTaken >= COMBO_LIMIT_FOR_KD || defender.hp <= 0;
-
+        
         defender.animSeq++;
-
         if (shouldKnockdown) {
-          defender.comboHitsTaken = 0;
-          defender.knockdownTimer = kdDuration;
-          defender.hitstun = 0;
-          defender.state = 'knockdown';
-          defender.vx = attacker.facing * (isSuper ? 44 : 26);
-          defender.vy = isSuper ? 16 : 12;
-          defender.onGround = false;
-          defender.y = Math.max(1, defender.y);
+          defender.comboHitsTaken = 0; defender.knockdownTimer = kdDuration; defender.hitstun = 0;
+          defender.state = 'knockdown'; defender.vx = attacker.facing * (isSuper ? 44 : 26);
+          defender.vy = isSuper ? 16 : 12; defender.onGround = false; defender.y = Math.max(1, defender.y);
           triggerImpactEffects();
         } else {
-          defender.hitstun = simpleDuration;
-          defender.state = 'hit_simple';
+          defender.hitstun = simpleDuration; defender.state = 'hit_simple';
           defender.vx = attacker.facing * atk.knockbackX;
-          if (atk.knockbackY > 0) {
-            defender.vy = atk.knockbackY;
-            defender.onGround = false;
-            defender.y = Math.max(0.5, defender.y);
-          }
+          if (atk.knockbackY > 0) { defender.vy = atk.knockbackY; defender.onGround = false; defender.y = Math.max(0.5, defender.y); }
         }
       }
 
       function updateFighter(room, p) {
-        if (room.isPractice) {
-          p.meter = 100;
-        }
-
-        if (room.superFreezeCasterId && room.superFreezeCasterId !== p.id) {
-          return;
-        }
-
+        if (room.isPractice) p.meter = 100;
+        if (room.superFreezeCasterId && room.superFreezeCasterId !== p.id) return;
         if (p.state === 'super') {
           p.stateTimer--;
           if (p.stateTimer === 1 && !p.attackHit) {
@@ -1152,184 +887,91 @@
             const defender = Object.values(room.players).find(o => o.id !== p.id);
             if (defender) {
               const dist = Math.abs(defender.x - p.x);
-              if (dist <= ATTACKS.super.range) {
-                applyDamageAndReaction(p, defender, ATTACKS.super, true);
-              }
-            } else {
-              triggerImpactEffects();
-            }
+              if (dist <= ATTACKS.super.range) applyDamageAndReaction(p, defender, ATTACKS.super, true);
+            } else triggerImpactEffects();
           }
-          if (p.stateTimer <= 0) {
-            room.superFreezeCasterId = null;
-            p.state = p.onGround ? 'idle' : p.jumpAnimType;
-          }
+          if (p.stateTimer <= 0) { room.superFreezeCasterId = null; p.state = p.onGround ? 'idle' : p.jumpAnimType; }
           return;
         }
-
         if (p.state === 'winner') {
-          if (p.stateTimer > 0) {
-            p.stateTimer--;
-            if (p.stateTimer <= 0 && room.isPractice) {
-              p.state = 'idle';
-            }
-          }
+          if (p.stateTimer > 0) { p.stateTimer--; if (p.stateTimer <= 0 && room.isPractice) p.state = 'idle'; }
           return;
         }
-
         if (p.invulnTimer > 0) p.invulnTimer--;
-        if (p.comboResetTimer > 0) {
-          p.comboResetTimer--;
-          if (p.comboResetTimer <= 0) p.comboHitsTaken = 0;
-        }
-
+        if (p.comboResetTimer > 0) { p.comboResetTimer--; if (p.comboResetTimer <= 0) p.comboHitsTaken = 0; }
         if (Math.abs(p.vx) > 0.2) {
-          p.x += p.vx;
-          p.vx *= p.onGround ? FRICTION : 0.94;
+          p.x += p.vx; p.vx *= p.onGround ? FRICTION : 0.94;
           if (Math.abs(p.vx) <= 0.2) p.vx = 0;
           p.x = Math.max(PLAYER_W / 2, Math.min(WORLD_W - PLAYER_W / 2, p.x));
         }
-
         if (!p.onGround) {
           const grav = p.state === 'jump_combo' ? GRAVITY * 0.45 : GRAVITY;
-          p.vy -= grav;
-          p.y += p.vy;
+          p.vy -= grav; p.y += p.vy;
           if (p.hitstun <= 0 && p.knockdownTimer <= 0) {
-            if (p.keys.has('a')) {
-              p.x -= WALK_SPEED * 0.85;
-              if (!isAttackState(p.state)) p.facing = -1;
-            }
-            if (p.keys.has('d')) {
-              p.x += WALK_SPEED * 0.85;
-              if (!isAttackState(p.state)) p.facing = 1;
-            }
+            if (p.keys.has('a')) { p.x -= WALK_SPEED * 0.85; if (!isAttackState(p.state)) p.facing = -1; }
+            if (p.keys.has('d')) { p.x += WALK_SPEED * 0.85; if (!isAttackState(p.state)) p.facing = 1; }
             p.x = Math.max(PLAYER_W / 2, Math.min(WORLD_W - PLAYER_W / 2, p.x));
           }
           if (p.y <= 0) {
-            p.y = 0;
-            p.vy = 0;
-            p.onGround = true;
-            p.jumpAnimType = 'jump';
-            if (p.state === 'jump_kick' || p.state === 'jump_combo') {
-              p.state = 'idle';
-              p.stateTimer = 0;
-            }
+            p.y = 0; p.vy = 0; p.onGround = true; p.jumpAnimType = 'jump';
+            if (p.state === 'jump_kick' || p.state === 'jump_combo') { p.state = 'idle'; p.stateTimer = 0; }
           }
         }
-
         if (p.state === 'dead' || p.hp <= 0) return;
         if (p.cooldown > 0) p.cooldown--;
-
         if (p.knockdownTimer > 0) {
-          p.knockdownTimer--;
-          p.state = 'knockdown';
-          if (p.knockdownTimer <= 0) {
-            p.state = 'idle';
-            p.invulnTimer = WAKEUP_INVULN_TICKS;
-          }
+          p.knockdownTimer--; p.state = 'knockdown';
+          if (p.knockdownTimer <= 0) { p.state = 'idle'; p.invulnTimer = WAKEUP_INVULN_TICKS; }
           return;
         }
-
         if (p.hitstun > 0) {
-          p.hitstun--;
-          p.state = 'hit_simple';
-          if (p.hitstun <= 0) {
-            p.state = p.onGround ? 'idle' : p.jumpAnimType;
-          }
+          p.hitstun--; p.state = 'hit_simple';
+          if (p.hitstun <= 0) p.state = p.onGround ? 'idle' : p.jumpAnimType;
           return;
         }
-
         if (isAttackState(p.state)) {
           p.stateTimer--;
           if (p.stateTimer <= 0) {
-            if ((p.state === 'upper_punch' || p.state === 'upper_kick') && !p.onGround) {
-              p.stateTimer = 1;
-            } else {
-              p.state = p.onGround ? 'idle' : p.jumpAnimType;
-            }
+            if ((p.state === 'upper_punch' || p.state === 'upper_kick') && !p.onGround) p.stateTimer = 1;
+            else p.state = p.onGround ? 'idle' : p.jumpAnimType;
           }
           return;
         }
-
-        // Блок на клавишу L ('l')
         const wasBlocking = p.blocking;
         p.blocking = p.keys.has('l') && p.onGround;
-        if (p.blocking && !wasBlocking) {
-          p.animSeq++;
-        }
-
-        // Движение влево (A) и вправо (D) с мгновенным поворотом героя
+        if (p.blocking && !wasBlocking) p.animSeq++;
         let moving = false;
         if (!p.blocking) {
-          if (p.keys.has('a')) {
-            p.x -= WALK_SPEED;
-            p.facing = -1;
-            moving = true;
-          } else if (p.keys.has('d')) {
-            p.x += WALK_SPEED;
-            p.facing = 1;
-            moving = true;
-          }
+          if (p.keys.has('a')) { p.x -= WALK_SPEED; p.facing = -1; moving = true; } 
+          else if (p.keys.has('d')) { p.x += WALK_SPEED; p.facing = 1; moving = true; }
         }
-
-        // Прыжок на ПРОБЕЛ: если зажаты A или D -> 'jump2' (для Чун Ли), иначе 'jump'
         if (p.keys.has('jump') && p.onGround && !p.blocking) {
-          p.vy = JUMP_VY;
-          p.onGround = false;
-          p.y = 0.1;
-          p.jumpAnimType = (moving || p.keys.has('a') || p.keys.has('d')) ? 'jump2' : 'jump';
-          p.animSeq++;
+          p.vy = JUMP_VY; p.onGround = false; p.y = 0.1;
+          p.jumpAnimType = (moving || p.keys.has('a') || p.keys.has('d')) ? 'jump2' : 'jump'; p.animSeq++;
         }
-
         p.x = Math.max(PLAYER_W / 2, Math.min(WORLD_W - PLAYER_W / 2, p.x));
-
-        if (!p.onGround) {
-          p.state = p.jumpAnimType;
-        } else if (p.blocking) {
-          p.state = 'block';
-        } else if (moving) {
-          p.state = 'walk';
-        } else {
-          p.state = 'idle';
-        }
+        if (!p.onGround) p.state = p.jumpAnimType;
+        else if (p.blocking) p.state = 'block';
+        else if (moving) p.state = 'walk';
+        else p.state = 'idle';
       }
 
       function updateBot(room) {
-        if (!room.isSolo || !room.botId) return;
-        if (room.superFreezeCasterId) return;
-
+        if (!room.isSolo || !room.botId || room.superFreezeCasterId) return;
         const bot = room.players[room.botId];
         const target = Object.values(room.players).find(p => p.id !== room.botId);
-        if (!bot || !target || bot.hp <= 0 || target.hp <= 0) return;
-        if (bot.hitstun > 0 || bot.knockdownTimer > 0) return;
-        if (isAttackState(bot.state)) return;
-
-        if (target.knockdownTimer > 0 || target.invulnTimer > 15) {
-          bot.keys.delete('a');
-          bot.keys.delete('d');
-          return;
-        }
-
-        const dx = target.x - bot.x;
-        const dist = Math.abs(dx);
-        const dir = dx >= 0 ? 1 : -1;
-
+        if (!bot || !target || bot.hp <= 0 || target.hp <= 0 || bot.hitstun > 0 || bot.knockdownTimer > 0 || isAttackState(bot.state)) return;
+        if (target.knockdownTimer > 0 || target.invulnTimer > 15) { bot.keys.delete('a'); bot.keys.delete('d'); return; }
+        const dx = target.x - bot.x, dist = Math.abs(dx), dir = dx >= 0 ? 1 : -1;
         if (dist > 130) {
-          bot.keys.add(dir === 1 ? 'd' : 'a');
-          bot.keys.delete(dir === 1 ? 'a' : 'd');
+          bot.keys.add(dir === 1 ? 'd' : 'a'); bot.keys.delete(dir === 1 ? 'a' : 'd');
         } else {
-          bot.keys.delete('a');
-          bot.keys.delete('d');
-          bot.facing = dir;
-
+          bot.keys.delete('a'); bot.keys.delete('d'); bot.facing = dir;
           if (bot.cooldown <= 0 && Math.random() < 0.08) {
-            if (bot.meter >= 100 && Math.random() < 0.4) {
-              triggerAttack(room, bot, 'super');
-            } else {
-              const moves = bot.char === 'fighter2'
-                ? ['punch', 'kick', 'under_punch', 'upper_kick', 'punch3', 'kick_combo']
-                : ['punch', 'punch2', 'punch3', 'kick', 'under_kick', 'under_punch', 'under_punch_up', 'upper_punch'];
-              const pick = moves[Math.floor(Math.random() * moves.length)];
-              triggerAttack(room, bot, pick);
+            if (bot.meter >= 100 && Math.random() < 0.4) triggerAttack(room, bot, 'super');
+            else {
+              const moves = bot.char === 'fighter2' ? ['punch', 'kick', 'under_punch', 'upper_kick', 'punch3', 'kick_combo'] : ['punch', 'punch2', 'punch3', 'kick', 'under_kick', 'under_punch', 'under_punch_up', 'upper_punch'];
+              triggerAttack(room, bot, moves[Math.floor(Math.random() * moves.length)]);
             }
           }
         }
@@ -1337,138 +979,63 @@
 
       function checkNormalHits(room) {
         if (room.superFreezeCasterId || room.isPractice) return;
-        const list = Object.values(room.players);
-        if (list.length !== 2) return;
+        const list = Object.values(room.players); if (list.length !== 2) return;
         const [p1, p2] = list;
-
         for (const attacker of list) {
           const defender = attacker === p1 ? p2 : p1;
-          if (!isAttackState(attacker.state) || attacker.state === 'super') continue;
-          if (attacker.attackHit) continue;
-
-          const atk = ATTACKS[attacker.state];
-          const maxT = attacker.stateMaxTimer || atk.total;
+          if (!isAttackState(attacker.state) || attacker.state === 'super' || attacker.attackHit) continue;
+          const atk = ATTACKS[attacker.state], maxT = attacker.stateMaxTimer || atk.total;
           const elapsed = maxT - attacker.stateTimer;
           if (elapsed < atk.activeStart || elapsed > Math.max(atk.activeEnd, maxT - 3)) continue;
-
-          const hitX = attacker.x + attacker.facing * (PLAYER_W / 2 + atk.range / 2);
-          const hitY = attacker.y + PLAYER_H / 2;
-          const hurtX = defender.x;
-          const hurtY = defender.y + PLAYER_H / 2;
-          const hurtW = PLAYER_W * 0.72;
-          const hurtH = PLAYER_H * 0.9;
-
-          if (Math.abs(hitX - hurtX) < (atk.range + hurtW) / 2 &&
-              Math.abs(hitY - hurtY) < (PLAYER_H + hurtH) / 2) {
-            attacker.attackHit = true;
-            applyDamageAndReaction(attacker, defender, atk, false);
+          const hitX = attacker.x + attacker.facing * (PLAYER_W / 2 + atk.range / 2), hitY = attacker.y + PLAYER_H / 2;
+          const hurtX = defender.x, hurtY = defender.y + PLAYER_H / 2, hurtW = PLAYER_W * 0.72, hurtH = PLAYER_H * 0.9;
+          if (Math.abs(hitX - hurtX) < (atk.range + hurtW) / 2 && Math.abs(hitY - hurtY) < (PLAYER_H + hurtH) / 2) {
+            attacker.attackHit = true; applyDamageAndReaction(attacker, defender, atk, false);
           }
         }
       }
 
       function localTick(room) {
         if (!room || !room.started) return;
-
-        if (!room.superFreezeCasterId && !room.isPractice) {
-          room.timer -= TICK_MS / 1000;
-        }
-
+        if (!room.superFreezeCasterId && !room.isPractice) room.timer -= TICK_MS / 1000;
         updateBot(room);
         for (const p of Object.values(room.players)) updateFighter(room, p);
         checkNormalHits(room);
-
         const players = Object.values(room.players);
-
         if (room.isPractice) {
-          const stateSnapshot = {
-            timer: null,
-            superFreeze: Boolean(room.superFreezeCasterId),
-            players: Object.fromEntries(
-              players.map(p => [p.id, {
-                id: p.id, name: p.name, side: p.side, char: p.char,
-                x: p.x, y: p.y, facing: p.facing,
-                hp: p.hp, meter: p.meter,
-                state: p.state, jumpAnimType: p.jumpAnimType,
-                blocking: p.blocking,
-                invuln: p.invulnTimer > 0,
-                animSeq: p.animSeq,
-              }])
-            ),
-          };
-          applyArenaState(stateSnapshot);
+          applyArenaState({
+            timer: null, superFreeze: Boolean(room.superFreezeCasterId),
+            players: Object.fromEntries(players.map(p => [p.id, { id: p.id, name: p.name, side: p.side, char: p.char, x: p.x, y: p.y, facing: p.facing, hp: p.hp, meter: p.meter, state: p.state, jumpAnimType: p.jumpAnimType, blocking: p.blocking, invuln: p.invulnTimer > 0, animSeq: p.animSeq }]))
+          });
           return;
         }
-
         const dead = players.filter(p => p.hp <= 0);
-        const timeUp = room.timer <= 0;
-
+        if (dead.length > 0) dead.forEach(p => { p.state = 'dead'; });
         const someoneFlyingAfterKO = dead.some(p => !p.onGround || Math.abs(p.vx) > 2);
-
-        if (dead.length > 0) {
-          dead.forEach(p => { p.state = 'dead'; });
-        }
-
         let winner = null;
-        if (dead.length > 0 || timeUp) {
-          if (players[0].hp !== players[1].hp) {
-            winner = players[0].hp > players[1].hp ? players[0] : players[1];
-          }
-          if (winner && !someoneFlyingAfterKO && winner.onGround && winner.state !== 'winner') {
-            winner.state = 'winner';
-            winner.animSeq++;
-          }
+        if (dead.length > 0 || room.timer <= 0) {
+          if (players[0].hp !== players[1].hp) winner = players[0].hp > players[1].hp ? players[0] : players[1];
+          if (winner && !someoneFlyingAfterKO && winner.onGround && winner.state !== 'winner') { winner.state = 'winner'; winner.animSeq++; }
         }
-
         const stateSnapshot = {
-          timer: room.timer,
-          superFreeze: Boolean(room.superFreezeCasterId),
-          players: Object.fromEntries(
-            players.map(p => [p.id, {
-              id: p.id, name: p.name, side: p.side, char: p.char,
-              x: p.x, y: p.y, facing: p.facing,
-              hp: p.hp, meter: p.meter,
-              state: p.state, jumpAnimType: p.jumpAnimType,
-              blocking: p.blocking,
-              invuln: p.invulnTimer > 0,
-              animSeq: p.animSeq,
-            }])
-          ),
+          timer: room.timer, superFreeze: Boolean(room.superFreezeCasterId),
+          players: Object.fromEntries(players.map(p => [p.id, { id: p.id, name: p.name, side: p.side, char: p.char, x: p.x, y: p.y, facing: p.facing, hp: p.hp, meter: p.meter, state: p.state, jumpAnimType: p.jumpAnimType, blocking: p.blocking, invuln: p.invulnTimer > 0, animSeq: p.animSeq }]))
         };
-
-        if ((dead.length > 0 && !someoneFlyingAfterKO) || timeUp) {
-          room.started = false;
-          stopLocalRoom();
-          applyArenaState(stateSnapshot);
-
-          const overPayload = {
-            winnerId: winner ? winner.id : null,
-            winnerName: winner ? winner.name : 'Ничья',
-          };
-          if (tabChannel && !room.isSolo) {
-            tabChannel.postMessage({ type: 'GAME_OVER', roomId: room.id, payload: overPayload });
-          }
-          setTimeout(() => finishMatchUI(overPayload), 2000);
+        if ((dead.length > 0 && !someoneFlyingAfterKO) || room.timer <= 0) {
+          room.started = false; stopLocalRoom(); applyArenaState(stateSnapshot);
+          setTimeout(() => finishMatchUI({ winnerId: winner ? winner.id : null, winnerName: winner ? winner.name : 'Ничья' }), 2000);
           return;
         }
-
         applyArenaState(stateSnapshot);
-        if (tabChannel && !room.isSolo) {
-          tabChannel.postMessage({ type: 'STATE', roomId: room.id, state: stateSnapshot });
-        }
       }
 
+      // --- РЕНДЕР ---
       function applyArenaState(state) {
         const list = Object.values(state.players);
         const p1 = list.find(p => p.side === 'left');
         const p2 = list.find(p => p.side === 'right');
-
-        if (els.arena) {
-          els.arena.classList.toggle('super-freeze', !!state.superFreeze);
-        }
-
-        if (typeof state.timer === 'number' && els.roundTimer) {
-          els.roundTimer.textContent = Math.max(0, Math.ceil(state.timer));
-        }
+        if (els.arena) els.arena.classList.toggle('super-freeze', !!state.superFreeze);
+        if (typeof state.timer === 'number' && els.roundTimer) els.roundTimer.textContent = Math.max(0, Math.ceil(state.timer));
         if (p1) renderPlayer('p1', p1);
         if (p2) renderPlayer('p2', p2);
       }
@@ -1476,40 +1043,26 @@
       function finishMatchUI(data) {
         gameActive = false;
         showBanner('K.O.!', 1400);
-
         setTimeout(() => {
           showScreen('end');
           if (!data.winnerId) {
-            els.endTitle.textContent = 'НИЧЬЯ';
-            els.endTitle.className = 'draw';
-            els.endDesc.textContent = 'Оба бойца пали.';
+            els.endTitle.textContent = 'НИЧЬЯ'; els.endTitle.className = 'draw'; els.endDesc.textContent = 'Оба бойца пали.';
           } else if (data.winnerId === myId) {
-            els.endTitle.textContent = 'ПОБЕДА!';
-            els.endTitle.className = 'win';
-            els.endDesc.textContent = 'Ты одолел соперника!';
+            els.endTitle.textContent = 'ПОБЕДА!'; els.endTitle.className = 'win'; els.endDesc.textContent = 'Ты одолел соперника!';
           } else {
-            els.endTitle.textContent = 'ПОРАЖЕНИЕ';
-            els.endTitle.className = 'lose';
-            els.endDesc.textContent = `Победил ${data.winnerName}.`;
+            els.endTitle.textContent = 'ПОРАЖЕНИЕ'; els.endTitle.className = 'lose'; els.endDesc.textContent = `Победил ${data.winnerName}.`;
           }
         }, 900);
       }
 
-      // Мгновенная синхронная установка GIF и масштаба из RAM-буфера (0 мс задержки, без мелькания кадров)
       function applySpriteImmediate(sprite, baseSrc, scalePercent, isLooping) {
-        if (sprite.dataset.blobUrl) {
-          URL.revokeObjectURL(sprite.dataset.blobUrl);
-          sprite.dataset.blobUrl = '';
-        }
-
+        if (sprite.dataset.blobUrl) { URL.revokeObjectURL(sprite.dataset.blobUrl); sprite.dataset.blobUrl = ''; }
         let finalUrl = baseSrc;
         if (!isLooping && gifBufferCache.has(baseSrc)) {
           const blob = new Blob([gifBufferCache.get(baseSrc)], { type: 'image/gif' });
           const blobUrl = URL.createObjectURL(blob);
-          sprite.dataset.blobUrl = blobUrl;
-          finalUrl = blobUrl;
+          sprite.dataset.blobUrl = blobUrl; finalUrl = blobUrl;
         }
-
         sprite.style.height = scalePercent + '%';
         sprite.src = finalUrl;
       }
@@ -1524,20 +1077,29 @@
         fighter.style.bottom = (8 + (p.y / WORLD_H) * 85) + '%';
 
         const folder = p.char || (p.side === 'left' ? 'fighter1' : 'fighter2');
-        const gif = getStateGif(p.state, folder, p.jumpAnimType);
+        
+        let displayState = p.state;
+        if (localRoom && localRoom.isOnline) {
+          // Маппинг серверных состояний в клиентские для гифок
+          const stateMap = {
+            'attack1': 'punch', 'attack2': 'kick', 'super': 'super',
+            'hit': 'hit_simple', 'dead': 'knockdown', 'walk': 'walk',
+            'block': 'block', 'jump': 'jump', 'idle': 'idle'
+          };
+          displayState = stateMap[p.state] || 'idle';
 
-        // Нативное направление конкретной гифки:
-        // У Рю (fighter1) все гифки (включая walk_right) смотрят вправо (+1).
-        // У Чун Ли (fighter2) направление берётся из FIGHTER2_NATIVE_FACING.
-        const nativeFacing = folder === 'fighter2'
-          ? (FIGHTER2_NATIVE_FACING[gif] !== undefined ? FIGHTER2_NATIVE_FACING[gif] : -1)
-          : 1;
+          if (!p._lastState) p._lastState = 'idle';
+          if (p._lastState !== displayState) {
+            p._lastState = displayState;
+            p.animSeq = (p.animSeq || 1) + 1;
+          }
+        }
 
-        const playerFacing = p.facing === -1 ? -1 : 1;
-        const flip = playerFacing * nativeFacing;
+        const gif = getStateGif(displayState, folder, p.jumpAnimType);
+        const nativeFacing = folder === 'fighter2' ? (FIGHTER2_NATIVE_FACING[gif] !== undefined ? FIGHTER2_NATIVE_FACING[gif] : -1) : 1;
+        const flip = (p.facing === -1 ? -1 : 1) * nativeFacing;
         sprite.style.transform = `scaleX(${flip})`;
 
-        // Масштаб берётся СТРОГО от имени самого GIF-файла (а не от p.state)
         const scalePercent = (GIF_SCALE[folder] && GIF_SCALE[folder][gif]) || 100;
         const baseSrc = `img/${folder}/${gif}.gif`;
         const isLooping = LOOPING_GIF_NAMES.has(gif);
@@ -1553,68 +1115,16 @@
         meterEl.classList.toggle('ready', p.meter >= 100);
 
         fighter.classList.toggle('blocking', !!p.blocking);
-        fighter.classList.toggle('hurt', p.state === 'hit_simple' || p.state === 'knockdown');
+        fighter.classList.toggle('hurt', p.state === 'hit_simple' || p.state === 'knockdown' || p.state === 'hit');
         fighter.classList.toggle('wakeup-invuln', !!p.invuln);
         fighter.classList.toggle('state-super', p.state === 'super');
       }
 
-      // Точное сопоставление состояний и имён GIF:
-      // Для ходьбы у fighter1 всегда используется walk_right, у fighter2 — всегда walk_left
       function getStateGif(state, folder, jumpAnimType) {
         if (folder === 'fighter2') {
-          return ({
-            idle:           'idle',
-            walk:           'walk_left', // Всегда walk_left + разворот через scaleX
-            block:          'block',
-            jump:           'jump',
-            jump2:          'jump2',
-            punch:          'punch',
-            punch2:         'punch',
-            punch3:         'punch_combo',
-            punch_combo:    'punch_combo',
-            kick:           'kick',
-            kick_combo:     'kick_combo',
-            jump_kick:      'jump_kick',
-            jump_combo:     'jump_combo',
-            under_punch:    'under_punch',
-            under_punch_up: 'upper_kick',
-            under_kick:     'kick',
-            upper_punch:    'upper_kick',
-            upper_kick:     'upper_kick',
-            super:          'ult',
-            winner:         'winner',
-            hit_simple:     'damage_taken',
-            knockdown:      'damage_ult',
-            dead:           'damage_ult',
-          })[state] || 'idle';
+          return ({ idle: 'idle', walk: 'walk_left', block: 'block', jump: 'jump', jump2: 'jump2', punch: 'punch', punch2: 'punch', punch3: 'punch_combo', punch_combo: 'punch_combo', kick: 'kick', kick_combo: 'kick_combo', jump_kick: 'jump_kick', jump_combo: 'jump_combo', under_punch: 'under_punch', under_punch_up: 'upper_kick', under_kick: 'kick', upper_punch: 'upper_kick', upper_kick: 'upper_kick', super: 'ult', winner: 'winner', hit_simple: 'damage_taken', knockdown: 'damage_ult', dead: 'damage_ult' })[state] || 'idle';
         }
-
-        // fighter1 (Рю)
-        return ({
-          idle:           'idle',
-          walk:           'walk_right', // Всегда walk_right + разворот через scaleX
-          block:          'block',
-          jump:           'jump',
-          jump2:          'jump',
-          punch:          'punch',
-          punch2:         'punch2',
-          punch3:         'punch3',
-          punch_combo:    'punch3',
-          kick:           'kick',
-          kick_combo:     'kick',
-          jump_kick:      'kick',
-          jump_combo:     'kick',
-          under_punch:    'under_punch',
-          under_punch_up: 'under_punch_up',
-          under_kick:     'under_kick',
-          upper_punch:    'upper_punch',
-          upper_kick:     'kick',
-          super:          'ult',
-          winner:         'winner',
-          hit_simple:     'damage_simple',
-          knockdown:      'taken_damage',
-          dead:           'taken_damage',
-        })[state] || 'idle';
+        return ({ idle: 'idle', walk: 'walk_right', block: 'block', jump: 'jump', jump2: 'jump', punch: 'punch', punch2: 'punch2', punch3: 'punch3', punch_combo: 'punch3', kick: 'kick', kick_combo: 'kick', jump_kick: 'kick', jump_combo: 'kick', under_punch: 'under_punch', under_punch_up: 'under_punch_up', under_kick: 'under_kick', upper_punch: 'upper_punch', upper_kick: 'kick', super: 'ult', winner: 'winner', hit_simple: 'damage_simple', knockdown: 'taken_damage', dead: 'taken_damage' })[state] || 'idle';
       }
     })();
   </script>
