@@ -1,0 +1,405 @@
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  user-select: none;
+}
+
+body {
+  background: #0a0a0a;
+  color: #fff;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+#app {
+  width: 100%;
+  max-width: 1000px;
+  height: 100vh;
+  padding: 15px;
+}
+
+.screen {
+  display: none;
+  text-align: center;
+  background: radial-gradient(circle at center, #252525 0%, #141414 100%);
+  padding: 25px;
+  border: 4px solid #555;
+  border-radius: 8px;
+  height: 100%;
+}
+
+.screen.active {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
+
+h1 {
+  font-size: clamp(22px, 3.8vw, 38px);
+  color: #f7df1e;
+  margin-bottom: 18px;
+  text-transform: uppercase;
+  text-shadow: 4px 4px 0 #b30000;
+}
+
+h2 {
+  font-size: clamp(14px, 2.5vw, 24px);
+  margin-bottom: 20px;
+}
+
+button {
+  background: #3776ab;
+  color: #fff;
+  border: 4px solid #fff;
+  padding: 12px 24px;
+  font-size: clamp(10px, 1.3vw, 14px);
+  cursor: pointer;
+  text-transform: uppercase;
+  font-weight: bold;
+  box-shadow: 4px 4px 0 #000;
+  transition: transform 0.1s, background 0.1s;
+}
+button:hover { background: #2c5e8a; transform: translateY(-2px); box-shadow: 6px 6px 0 #000; }
+button:active { transform: translateY(2px); box-shadow: 2px 2px 0 #000; }
+
+.btn-solo {
+  background: #1a8a2a;
+  margin-bottom: 12px;
+}
+.btn-solo:hover { background: #146920; }
+
+.btn-secondary {
+  background: #555;
+  margin-top: 20px;
+}
+
+.nickname-box {
+  margin-bottom: 15px;
+  width: 100%;
+}
+
+input {
+  width: min(300px, 80%);
+  padding: 12px;
+  font-size: 14px;
+  border: 4px solid #f7df1e;
+  background: #111;
+  color: #f7df1e;
+  text-align: center;
+  font-weight: bold;
+}
+
+/* Выбор бойца */
+.char-select {
+  margin-bottom: 18px;
+}
+.char-title {
+  font-size: 11px;
+  color: #ccc;
+  margin-bottom: 10px;
+}
+.char-options {
+  display: flex;
+  gap: 20px;
+  justify-content: center;
+}
+.char-card {
+  width: 110px;
+  height: 125px;
+  background: #111;
+  border: 3px solid #444;
+  border-radius: 6px;
+  padding: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  transition: all 0.15s;
+}
+.char-card img {
+  height: 80px;
+  width: auto;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.char-card span {
+  font-size: 9px;
+  color: #aaa;
+}
+.char-card:hover {
+  border-color: #888;
+}
+.char-card.selected {
+  border-color: #f7df1e;
+  box-shadow: 0 0 12px rgba(247, 223, 30, 0.5);
+  background: #221f0f;
+}
+.char-card.selected span {
+  color: #f7df1e;
+}
+
+.menu-buttons {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.join-box {
+  margin-top: 10px;
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#input-code {
+  width: 155px;
+  text-transform: uppercase;
+}
+
+#room-code-display {
+  font-size: clamp(24px, 5vw, 40px);
+  letter-spacing: 5px;
+  color: #f7df1e;
+  font-weight: bold;
+  margin: 20px auto;
+  padding: 20px;
+  border: 4px dashed #f7df1e;
+}
+
+.nick-display { font-size: 14px; color: #aaa; margin-bottom: 10px; }
+
+.controls-hint {
+  margin-top: 18px;
+  font-size: 9px;
+  line-height: 1.9;
+  color: #999;
+}
+.controls-hint strong { color: #f7df1e; }
+
+.error { color: #ff4444; margin-top: 10px; font-size: 11px; min-height: 14px; }
+.end-desc { font-size: 16px; margin-bottom: 30px; color: #ccc; }
+.wait-hint { margin-top: 15px; font-size: 10px; color: #888; line-height: 1.6; }
+
+/* ================= GAME SCREEN ================= */
+#game-screen {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: #000;
+}
+
+#game-screen.active {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 100;
+}
+
+.arena {
+  position: relative;
+  aspect-ratio: 12 / 7;
+  width: min(100vw, calc(100vh * 12 / 7));
+  background: #1c1926;
+  overflow: hidden;
+  border: 3px solid #333;
+}
+
+.arena.shake {
+  animation: arena-shake 0.2s ease-in-out;
+}
+@keyframes arena-shake {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(-8px, 4px); }
+  50% { transform: translate(8px, -4px); }
+  75% { transform: translate(-6px, -2px); }
+}
+
+.arena-bg {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to bottom, rgba(15,12,30,0.4) 0%, rgba(0,0,0,0.7) 85%),
+    url('img/bg.gif') center/cover no-repeat;
+  background-color: #1c1926;
+  z-index: 0;
+}
+
+.arena-floor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 8%;
+  background: linear-gradient(to bottom, #3a2e3f, #18121e);
+  border-top: 4px solid #6c567b;
+  z-index: 1;
+}
+
+/* Бойцы */
+.fighter {
+  position: absolute;
+  width: 12%;
+  height: 34%;
+  left: 25%;
+  bottom: 8%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  will-change: left, bottom;
+}
+#fighter-p2 { left: 75%; }
+
+/* Важно: height: 100% и width: auto не дают широким гифкам (punch, kick) сжиматься */
+.fighter .sprite {
+  height: 100%;
+  width: auto;
+  max-width: none;
+  object-fit: contain;
+  object-position: bottom center;
+  image-rendering: pixelated;
+  display: block;
+  transform-origin: bottom center;
+  transition: filter 0.08s;
+}
+
+/* В ult.gif большой пустой холст вокруг персонажа — увеличиваем масштаб */
+.fighter.state-super .sprite {
+  height: 230%;
+}
+
+.fighter.hurt .sprite {
+  filter: brightness(1.8) sepia(1) hue-rotate(-50deg) saturate(5);
+}
+
+.fighter.dead .sprite {
+  filter: grayscale(0.8) brightness(0.7);
+}
+
+.fighter.blocking::after {
+  content: '';
+  position: absolute;
+  width: 110%;
+  height: 105%;
+  bottom: -2%;
+  border: 4px solid rgba(0, 180, 255, 0.9);
+  border-radius: 50%;
+  box-shadow: 0 0 20px rgba(0, 180, 255, 0.7),
+              inset 0 0 20px rgba(0, 180, 255, 0.35);
+  pointer-events: none;
+  animation: shield-pulse 0.4s infinite alternate;
+}
+@keyframes shield-pulse {
+  from { opacity: 0.55; }
+  to   { opacity: 1; }
+}
+
+/* Баннер FIGHT / K.O. */
+.announce-banner {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0);
+  font-size: clamp(28px, 5vmin, 56px);
+  color: #f7df1e;
+  text-shadow: 4px 4px 0 #b30000, 0 0 25px #000;
+  z-index: 20;
+  pointer-events: none;
+  transition: transform 0.2s cubic-bezier(0.18, 0.89, 0.32, 1.28);
+}
+.announce-banner.show {
+  transform: translate(-50%, -50%) scale(1);
+}
+
+/* HUD */
+.hud {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 15px;
+  padding: 15px 20px;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.hud-side { flex: 1; max-width: 43%; }
+.hud-side.right { text-align: right; }
+
+.hud-timer {
+  min-width: 64px;
+  padding: 8px 10px;
+  background: #111;
+  border: 3px solid #f7df1e;
+  border-radius: 4px;
+  font-size: clamp(16px, 2.5vmin, 26px);
+  color: #f7df1e;
+  text-align: center;
+  box-shadow: 0 4px 10px #000;
+}
+
+.hud-name {
+  font-size: clamp(10px, 1.4vmin, 15px);
+  color: #f7df1e;
+  text-shadow: 2px 2px 0 #000;
+  margin-bottom: 6px;
+}
+
+.hp-bar {
+  display: flex;
+  height: clamp(14px, 2.4vmin, 26px);
+  background: #400;
+  border: 3px solid #fff;
+  border-radius: 3px;
+  box-shadow: 0 0 10px #000;
+  overflow: hidden;
+}
+.hp-bar.right { justify-content: flex-end; }
+
+.hp-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #ff2222, #ffaa00);
+  transition: width 0.12s;
+}
+
+.meter-bar {
+  display: flex;
+  height: clamp(7px, 1.3vmin, 14px);
+  background: #002244;
+  border: 2px solid #aaa;
+  border-radius: 2px;
+  margin-top: 6px;
+  overflow: hidden;
+}
+.meter-bar.right { justify-content: flex-end; }
+
+.meter-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #0088ff, #00ffff);
+  transition: width 0.12s;
+}
+.meter-fill.ready {
+  background: linear-gradient(90deg, #ff00cc, #ffff00);
+  box-shadow: 0 0 10px #ffff00;
+}
+
+/* Цвета финального экрана */
+#end-title.win  { color: #00ff66; text-shadow: 0 0 20px #00ff66; }
+#end-title.lose { color: #ff4444; text-shadow: 0 0 20px #ff4444; }
+#end-title.draw { color: #f7df1e; text-shadow: 0 0 20px #f7df1e; }
